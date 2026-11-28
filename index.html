@@ -139,7 +139,7 @@ const Core = {
     return out.filter(Boolean);
   },
   stripBullets(txt){return txt.split(/\n+/).map(l=>l.replace(/^\s*([-*•·]|\d+[.)])\s*/,"").trim()).filter(Boolean)},
-  esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&","<":"<",">":">",'"':"""}[c]))},
+  esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"\u0026amp;","<":"\u0026lt;",">":"\u0026gt;",'"':"\u0026quot;"}[c]))},
   xesc(s){return Core.esc(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"")},
   /* ---- 最小 zip（STORE，无压缩）+ docx ---- */
   crcTable:null,
