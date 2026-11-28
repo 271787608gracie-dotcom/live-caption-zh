@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>英文实时中文字幕 + 自动总结</title>
+<style>
+:root{--fs:22px;--bg:#faf8f3;--card:#fff;--ink:#222;--mute:#777;--blue:#1a5fb4;--green:#1c7c3a;--red:#c0392b;--amber:#b36b00;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;font-size:var(--fs);line-height:1.6}
+header{background:#1f3a5f;color:#fff;padding:10px 16px;position:sticky;top:0;z-index:5}
+header h1{margin:0;font-size:1.05em;font-weight:600}
+.wrap{max-width:1100px;margin:0 auto;padding:12px 14px 140px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+button{font:inherit;font-size:.95em;padding:10px 18px;border-radius:10px;border:2px solid #888;background:#fff;color:#222;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}
+button.go{background:var(--green);border-color:var(--green);color:#fff}
+button.pause{background:var(--amber);border-color:var(--amber);color:#fff}
+button.end{background:var(--red);border-color:var(--red);color:#fff}
+button.small{font-size:.7em;padding:6px 12px}
+select,label{font:inherit;font-size:.8em}
+.timer{font-variant-numeric:tabular-nums;font-weight:700;color:var(--blue)}
+.status{font-size:.8em;padding:8px 12px;border-radius:8px;background:#eef3fa;margin:8px 0}
+.status.warn{background:#fff4de}.status.bad{background:#fde8e6}
+details.env{background:var(--card);border:1px solid #ddd;border-radius:10px;padding:8px 14px;margin:8px 0}
+details.env summary{cursor:pointer;font-size:.85em;font-weight:600}
+.envrow{font-size:.8em;margin:6px 0}
+.ok{color:var(--green);font-weight:700}.no{color:var(--red);font-weight:700}.maybe{color:var(--amber);font-weight:700}
+#summaryBox{background:#fffbea;border:2px solid #e8c547;border-radius:12px;padding:10px 16px;margin:14px 0;display:none}
+#summaryBox h2{margin:.2em 0;font-size:1em}
+#summaryBox ul{margin:.3em 0 .3em 1.2em;padding:0}
+.para{background:var(--card);border:1px solid #ddd;border-radius:12px;margin:14px 0;padding:8px 12px}
+.para h3{margin:.1em 0 .3em;font-size:.8em;color:var(--blue)}
+.row{display:grid;grid-template-columns:4.2em 1fr 1fr;gap:10px;padding:8px 0;border-top:1px solid #eee}
+.row:first-of-type{border-top:none}
+.row .t{color:var(--mute);font-size:.7em;font-variant-numeric:tabular-nums;padding-top:.4em}
+.row .en{color:#333}
+.row .zh{font-weight:600;font-size:1.12em}
+.row.interim .en,.row.interim .zh{color:#8a8a8a;font-style:italic;font-weight:400}
+.hide-en .row{grid-template-columns:4.2em 1fr}.hide-en .row .en{display:none}
+.gist{margin-top:8px;background:#eef7ee;border-left:6px solid var(--green);padding:8px 12px;border-radius:6px}
+.gist b{color:var(--green)}.gist .x{font-size:.7em;color:var(--mute)}
+@media(max-width:760px){.row{grid-template-columns:3.6em 1fr}.row .en{grid-column:2}.row .zh{grid-column:2}}
+.hint{font-size:.75em;color:var(--mute)}
+#liveRow{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:3px solid var(--blue);padding:8px 14px;z-index:6;box-shadow:0 -2px 8px rgba(0,0,0,.12)}
+#liveRow .l1{color:#555;font-size:.8em;min-height:1.5em}
+#liveRow .l2{font-weight:700;font-size:1.15em;min-height:1.5em;color:#000}
+.toolbar2{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+</style>
+</head>
+<body>
+<header><h1>英文实时中文字幕 + 自动总结 <span class="timer" id="timer"></span></h1></header>
+<div class="wrap" id="wrap">
+
+<div class="bar">
+  <button class="go" id="btnStart">▶ 开始听</button>
+  <button class="pause" id="btnPause" disabled>⏸ 暂停</button>
+  <button class="end" id="btnEnd" disabled>■ 结束并总结</button>
+  <button id="btnPara" disabled>↵ 另起一段</button>
+</div>
+<div class="bar toolbar2">
+  <label>口音：<select id="lang">
+    <option value="en-US">美国英语</option><option value="en-CA">加拿大英语</option><option value="en-GB">英国英语</option><option value="en-AU">澳洲英语</option><option value="en-IN">印度英语</option>
+  </select></label>
+  <label><input type="checkbox" id="showEn" checked> 显示英文</label>
+  <button class="small" id="fMinus">A−</button><button class="small" id="fPlus">A＋</button>
+  <label id="mmWrap" style="display:none"><input type="checkbox" id="useMM"> 允许联网备用翻译（MyMemory）</label>
+</div>
+
+<div class="status" id="status">准备就绪。点「开始听」，并在浏览器弹出的麦克风提示里选「允许」。</div>
+
+<details class="env" id="envBox" open>
+  <summary>环境检查（点开/收起）</summary>
+  <div id="env"></div>
+  <div class="bar" id="envBtns"></div>
+</details>
+
+<div id="summaryBox"></div>
+<div id="paras"></div>
+
+<div class="bar" id="exportBar" style="display:none">
+  <b style="font-size:.85em">保存记录：</b>
+  <button id="exDocx">保存成 Word(.docx)</button>
+  <button id="exHtml">保存成网页(.html)</button>
+  <button id="exTxt">保存成文本(.txt)</button>
+  <button id="btnOllama" class="small" style="display:none">（可选）用本机 Ollama 生成更好的总结</button>
+  <button id="btnNew" class="small">清空，开始新的一场</button>
+</div>
+<div class="bar" id="restoreBar" style="display:none"><button id="btnRestore">恢复上次没保存的记录</button></div>
+<p class="hint">说明：语音识别由 Chrome 联网完成（声音会发给谷歌的识别服务）。中文翻译优先用 Chrome 自带的本机翻译，翻译和总结的文字不会上传。机器翻译可能有错，重要数字和专有名词请对照英文。</p>
+</div>
+
+<div id="liveRow"><div class="l1" id="liveEn">（这里实时显示正在听到的英文）</div><div class="l2" id="liveZh"></div></div>
+
+<script>
+"use strict";
+/* ===================== Core：纯逻辑（可单元测试） ===================== */
+const Core = {
+  STOP: new Set("a an the and or but if so of to in on at for from with by as is are was were be been being am do does did have has had i you he she it we they me him her us them my your his its our their this that these those there here not no yes just very really can could will would should may might must shall about into over than then too also what which who whom whose when where why how all any some more most other such only own same so than s t don now like well okay ok um uh yeah oh".split(" ")),
+  words(s){return (s.toLowerCase().match(/[a-z][a-z'\-]*/g)||[])},
+  fmt(ms){const s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor(s%3600/60),r=s%60,p=n=>String(n).padStart(2,"0");return (h?h+":":"")+p(m)+":"+p(r)},
+  /* 把一串 segs 按停顿/长度分段。segs:[{t0,t1,en}]，返回段号数组 */
+  assignParas(segs,gapMs=7000,maxSegs=6,maxChars=480){
+    let p=0,count=0,chars=0,prevEnd=null;
+    return segs.map((g,i)=>{
+      const gap=prevEnd==null?0:g.t0-prevEnd;
+      if(i>0&&(g.forceNew||gap>gapMs||count>=maxSegs||chars>=maxChars)){p++;count=0;chars=0}
+      count++;chars+=g.en.length;prevEnd=g.t1;return p;});
+  },
+  /* 摘取式总结：units=[{en,zh}]，返回得分最高的 k 个的下标（按原顺序） */
+  extractive(units,k){
+    const freq=new Map();
+    units.forEach(u=>Core.words(u.en).forEach(w=>{if(!Core.STOP.has(w)&&w.length>2)freq.set(w,(freq.get(w)||0)+1)}));
+    const sc=units.map((u,i)=>{
+      const ws=Core.words(u.en).filter(w=>!Core.STOP.has(w)&&w.length>2);
+      if(ws.length<3||Core.words(u.en).length<6)return {i,s:0};
+      let s=0;new Set(ws).forEach(w=>s+=freq.get(w));
+      const n=Core.words(u.en).length;
+      const lenPenalty=n>40?40/n:1;
+      return {i,s:s/Math.sqrt(ws.length)*lenPenalty};
+    });
+    return sc.filter(x=>x.s>0).sort((a,b)=>b.s-a.s).slice(0,k).map(x=>x.i).sort((a,b)=>a-b);
+  },
+  /* 把英文按句子切成 <=maxBytes 字节的块（MyMemory 单次最多 500 字节） */
+  chunkText(text,maxBytes=450){
+    const enc=new TextEncoder(),out=[];let cur="";
+    const sents=text.match(/[^.!?]+[.!?]*\s*/g)||[text];
+    for(let s of sents){
+      while(enc.encode(s).length>maxBytes){ // 超长句按词硬切
+        let cut=s.lastIndexOf(" ",maxBytes);if(cut<=0)cut=maxBytes;
+        if(cur){out.push(cur);cur=""}
+        out.push(s.slice(0,cut).trim());s=s.slice(cut);
+      }
+      if(enc.encode(cur+s).length>maxBytes){out.push(cur.trim());cur=s}else cur+=s;
+    }
+    if(cur.trim())out.push(cur.trim());
+    return out.filter(Boolean);
+  },
+  stripBullets(txt){return txt.split(/\n+/).map(l=>l.replace(/^\s*([-*•·]|\d+[.)])\s*/,"").trim()).filter(Boolean)},
+  esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))},
+  xesc(s){return Core.esc(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"")},
+  /* ---- 最小 zip（STORE，无压缩）+ docx ---- */
+  crcTable:null,
+  crc32(buf){
+    if(!Core.crcTable){Core.crcTable=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;Core.crcTable[n]=c>>>0}}
+    let c=0xFFFFFFFF;for(let i=0;i<buf.length;i++)c=Core.crcTable[(c^buf[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;
+  },
+  zip(files){ // files:[{name,data:Uint8Array}]
+    const enc=new TextEncoder(),chunks=[],central=[];let offset=0;
+    const u16=n=>[n&255,(n>>8)&255],u32=n=>[n&255,(n>>8)&255,(n>>16)&255,(n>>>24)&255];
+    for(const f of files){
+      const name=enc.encode(f.name),crc=Core.crc32(f.data),sz=f.data.length;
+      const lh=new Uint8Array([0x50,0x4b,3,4,...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(crc),...u32(sz),...u32(sz),...u16(name.length),...u16(0)]);
+      chunks.push(lh,name,f.data);
+      central.push({name,crc,sz,offset});
+      offset+=lh.length+name.length+sz;
+    }
+    const cdStart=offset;
+    for(const c of central){
+      const h=new Uint8Array([0x50,0x4b,1,2,...u16(20),...u16(20),...u16(0x0800),...u16(0),...u16(0),...u16(0x21),...u32(c.crc),...u32(c.sz),...u32(c.sz),...u16(c.name.length),...u16(0),...u16(0),...u16(0),...u16(0),...u32(0),...u32(c.offset)]);
+      chunks.push(h,c.name);offset+=h.length+c.name.length;
+    }
+    const end=new Uint8Array([0x50,0x4b,5,6,...u16(0),...u16(0),...u16(central.length),...u16(central.length),...u32(offset-cdStart),...u32(cdStart),...u16(0)]);
+    chunks.push(end);
+    return new Blob(chunks,{type:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"});
+  },
+  /* doc = {title, overall:[zh...], paras:[{start,rows:[{t,en,zh}],gist}]} */
+  docxXml(doc){
+    const F='<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Microsoft YaHei"/>';
+    const run=(t,o={})=>`<w:r><w:rPr>${F}${o.b?'<w:b/>':''}${o.color?`<w:color w:val="${o.color}"/>`:''}<w:sz w:val="${o.sz||24}"/><w:szCs w:val="${o.sz||24}"/></w:rPr><w:t xml:space="preserve">${Core.xesc(t)}</w:t></w:r>`;
+    const par=(t,o={})=>`<w:p><w:pPr><w:spacing w:before="${o.before||60}" w:after="${o.after||60}"/></w:pPr>${run(t,o)}</w:p>`;
+    const cell=(t,w,o={})=>`<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${par(t,{sz:o.sz||22,b:o.b,color:o.color})}</w:tc>`;
+    const bd=['top','left','bottom','right','insideH','insideV'].map(s=>`<w:${s} w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/>`).join("");
+    let body=par(doc.title,{b:1,sz:36,after:120});
+    body+=par(doc.subtitle||"",{sz:20,color:"777777"});
+    if(doc.overall&&doc.overall.length){
+      body+=par("全场重点",{b:1,sz:30,before:200,color:"1F3A5F"});
+      doc.overall.forEach(x=>body+=par("• "+x,{sz:24}));
+      if(doc.overallNote)body+=par(doc.overallNote,{sz:18,color:"777777"});
+    }
+    doc.paras.forEach((p,i)=>{
+      body+=par(`第 ${i+1} 段（${p.start}）`,{b:1,sz:28,before:240,color:"1F3A5F"});
+      let tbl=`<w:tbl><w:tblPr><w:tblW w:w="9360" w:type="dxa"/><w:tblBorders>${bd}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="4230"/><w:gridCol w:w="4230"/></w:tblGrid>`;
+      tbl+=`<w:tr>${cell("时间",900,{b:1,sz:20})}${cell("English",4230,{b:1,sz:20})}${cell("中文",4230,{b:1,sz:20})}</w:tr>`;
+      p.rows.forEach(r=>tbl+=`<w:tr>${cell(r.t,900,{sz:18,color:"777777"})}${cell(r.en,4230,{sz:21})}${cell(r.zh||"（未翻译）",4230,{sz:23,b:1})}</w:tr>`);
+      body+=tbl+"</w:tbl>";
+      body+=par("本段大意："+(p.gist||"（无）"),{b:1,sz:24,before:100,color:"1C7C3A"});
+    });
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1000" w:right="1440" w:bottom="1000" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  },
+  buildDocx(doc){
+    const enc=new TextEncoder();
+    return Core.zip([
+      {name:"[Content_Types].xml",data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')},
+      {name:"_rels/.rels",data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')},
+      {name:"word/document.xml",data:enc.encode(Core.docxXml(doc))}
+    ]);
+  }
+};
+
+/* ===================== 应用状态 ===================== */
+const $=id=>document.getElementById(id);
+const S={running:false,paused:false,segs:[],activeMs:0,tickStart:0,interim:"",overall:[],overallNote:"",gists:{},ollamaBusy:false,
+  engine:{tr:"none",sum:"none"},busy:false};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const IS_ANDROID=/Android/i.test(navigator.userAgent), IS_IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent);
+let rec=null,restartCount=0,lastStartTs=0,fastEnds=0,lastFinalText="",lastFinalAt=0,curT0=null,wakeLock=null,intTimer=null,tickTimer=null;
+let translator=null,sumTldr=null,sumKey=null;
+
+function nowActive(){return S.activeMs+(S.tickStart?Date.now()-S.tickStart:0)}
+function setStatus(msg,kind){const e=$("status");e.textContent=msg;e.className="status"+(kind?" "+kind:"")}
+
+/* ---------- 环境检查 ---------- */
+async function envCheck(){
+  const rows=[];const b=$("envBtns");b.innerHTML="";
+  const chromeV=(navigator.userAgent.match(/Chrome\/(\d+)/)||[])[1];
+  const mobile=IS_ANDROID||IS_IOS;
+  rows.push(["浏览器",chromeV?`<span class="ok">Chrome ${chromeV}</span>（${mobile?"手机":"电脑"}）`:`<span class="maybe">不是 Chrome</span>（电脑请用 Chrome）`]);
+  rows.push(["打开方式",location.protocol==="file:"?"从文件打开（Chrome 每次可能都会问麦克风权限，点允许即可）":location.protocol]);
+  rows.push(["联网",navigator.onLine?'<span class="ok">已联网</span>':'<span class="no">没网</span>（语音识别需要联网）']);
+  rows.push(["① 听英文（语音识别）",SR?(IS_IOS?'<span class="maybe">iPhone 上可能不稳定，未测试</span>':'<span class="ok">浏览器支持</span>'):'<span class="no">这个浏览器不支持，请换电脑 Chrome</span>']);
+  // 翻译
+  let trTxt='<span class="no">不可用</span>（本浏览器没有自带翻译）';S.engine.tr="none";
+  if("Translator" in self){
+    try{const a=await Translator.availability({sourceLanguage:"en",targetLanguage:"zh"});
+      if(a==="available"){trTxt='<span class="ok">可用，中文翻译包已下载（本机翻译）</span>';S.engine.tr="chrome"}
+      else if(a==="downloadable"||a==="downloading"){trTxt='<span class="maybe">可用，第一次点「开始听」时会下载中文翻译包（需联网，几十 MB）</span>';S.engine.tr="chrome"}
+      else trTxt='<span class="no">这台电脑不支持本机翻译</span>';
+    }catch(e){trTxt='<span class="no">检测出错：'+Core.esc(e.message)+'</span>'}
+  }
+  rows.push(["② 英→中翻译",trTxt]);
+  if(S.engine.tr!=="chrome"){$("mmWrap").style.display="";}
+  // 总结
+  let sumTxt='<span class="maybe">用「摘取重点句」方式总结（不是 AI 改写）</span>';S.engine.sum="extractive";
+  if("Summarizer" in self){
+    try{const a=await Summarizer.availability({type:"tldr",expectedInputLanguages:["en"],outputLanguage:"en"});
+      if(a==="available"){sumTxt='<span class="ok">Chrome AI 总结可用（本机）</span>';S.engine.sum="chrome"}
+      else if(a==="downloadable"||a==="downloading"){
+        sumTxt='<span class="maybe">Chrome AI 总结可以用，但要先下载 AI 模型（约 2GB 以上，需联网，一次性）。不下载也能用「摘取重点句」。</span>';
+        const bt=document.createElement("button");bt.className="small";bt.textContent="下载 AI 总结模型";bt.onclick=downloadSummarizer;b.appendChild(bt);
+      }else sumTxt='<span class="maybe">这台电脑跑不了 Chrome AI 总结（硬盘/内存不够），改用「摘取重点句」</span>';
+    }catch(e){sumTxt='<span class="maybe">AI 总结检测出错，改用摘取重点句</span>'}
+  }
+  rows.push(["③ 总结",sumTxt]);
+  $("env").innerHTML=rows.map(r=>`<div class="envrow"><b>${r[0]}：</b>${r[1]}</div>`).join("");
+}
+async function downloadSummarizer(){
+  if(!navigator.userActivation.isActive){setStatus("请再点一次按钮","warn");return}
+  try{setStatus("正在下载 AI 总结模型…请保持联网，不要关页面。");
+    sumTldr=await Summarizer.create({type:"tldr",length:"short",format:"plain-text",expectedInputLanguages:["en"],outputLanguage:"en",monitor(m){m.addEventListener("downloadprogress",e=>setStatus("下载 AI 总结模型 "+Math.round(e.loaded*100)+"%"))}});
+    setStatus("AI 总结模型已准备好。","");envCheck();
+  }catch(e){setStatus("AI 总结模型下载失败："+e.message+"（不影响使用，会改用摘取重点句）","warn")}
+}
+
+/* ---------- 翻译 ---------- */
+async function initTranslator(){
+  if(translator||!("Translator" in self))return !!translator;
+  for(let i=0;i<3;i++){
+    try{
+      translator=await Translator.create({sourceLanguage:"en",targetLanguage:"zh",monitor(m){m.addEventListener("downloadprogress",e=>setStatus("正在下载中文翻译包 "+Math.round(e.loaded*100)+"%（只需要一次）"))}});
+      return true;
+    }catch(e){ if(i<2)await new Promise(r=>setTimeout(r,3500)); else console.warn("Translator.create failed",e)}
+  }
+  return false;
+}
+const MM={key(){return "hn_mm_"+new Date().toISOString().slice(0,10)},used(){return +(localStorage.getItem(MM.key())||0)},add(n){try{localStorage.setItem(MM.key(),MM.used()+n)}catch(e){}}};
+async function mymemory(text){
+  const parts=Core.chunkText(text),out=[];
+  for(const p of parts){
+    if(MM.used()+p.length>4800)throw new Error("QUOTA");
+    const r=await fetch("https://api.mymemory.translated.net/get?q="+encodeURIComponent(p)+"&langpair=en|zh-CN");
+    const j=await r.json().catch(()=>null);
+    MM.add(p.length);
+    if(!j||+j.responseStatus!==200)throw new Error("QUOTA");
+    out.push(j.responseData.translatedText);
+  }
+  return out.join("");
+}
+async function translate(text){
+  if(!text.trim())return "";
+  if(translator){return (await translator.translate(text)).trim()}
+  if(S.engine.tr!=="chrome"&&$("useMM").checked){return await mymemory(text)}
+  return null;
+}
+let trChain=Promise.resolve();
+function queueTranslate(seg){
+  trChain=trChain.then(async()=>{
+    try{const z=await translate(seg.en);if(z===null){seg.zh="";seg.noTr=true}else seg.zh=z}
+    catch(e){seg.zh="";seg.failed=true;if(e.message==="QUOTA"){setStatus("今天的备用翻译额度用完了，之后只显示英文。","warn");$("useMM").checked=false}}
+    renderSeg(seg);save();
+  });
+  return trChain;
+}
+let interimSeq=0;
+function interimTranslate(text){
+  const seq=++interimSeq;clearTimeout(intTimer);
+  if(!translator){$("liveZh").textContent="";return}
+  intTimer=setTimeout(async()=>{
+    try{const z=await translator.translate(text);if(seq===interimSeq)$("liveZh").textContent=z}catch(e){}
+  },500);
+}
+
+/* ---------- 语音识别 ---------- */
+function startRec(){
+  if(!SR){setStatus("这个浏览器不能听写，请用电脑上的 Chrome。","bad");return}
+  rec=new SR();rec.lang=$("lang").value;rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=1;
+  rec.onstart=()=>{lastStartTs=Date.now();if(S.running&&!S.paused)setStatus("● 正在听…（说话时下方会实时出字幕）")};
+  rec.onresult=e=>{
+    let interim="";
+    for(let i=e.resultIndex;i<e.results.length;i++){
+      const r=e.results[i],t=(r[0].transcript||"").trim();
+      if(!t)continue;
+      if(curT0==null)curT0=nowActive();
+      if(r.isFinal)commitFinal(t);else interim+=(interim?" ":"")+t;
+    }
+    setInterim(interim);
+  };
+  rec.onerror=e=>{
+    const m={"not-allowed":"麦克风被禁止了。请点地址栏左边的图标，把「麦克风」改成「允许」，再点开始。","service-not-allowed":"麦克风/语音服务被禁止了。请点地址栏左边的图标允许麦克风。","audio-capture":"没找到麦克风，请检查耳机/麦克风是否接好。","network":"语音识别需要联网（Chrome 要把声音发到谷歌识别），请检查网络。","language-not-supported":"这个口音/语言不支持，请换一个口音。"}[e.error];
+    if(m){setStatus(m,"bad");if(e.error!=="network"){S.running=false;stopTimerOnly();updButtons()}}
+  };
+  rec.onend=()=>{
+    flushInterim();
+    if(S.running&&!S.paused){
+      fastEnds=(Date.now()-lastStartTs<1500)?fastEnds+1:0;
+      if(fastEnds>6){setStatus("语音识别反复中断，已停止。请检查网络/麦克风后再点开始。","bad");S.running=false;stopTimerOnly();updButtons();return}
+      restartCount++;setTimeout(()=>{if(S.running&&!S.paused)try{rec.start()}catch(e){startRec()}},fastEnds>2?1200:200);
+    }
+  };
+  try{rec.start()}catch(e){setStatus("启动听写失败："+e.message,"bad")}
+}
+function setInterim(t){
+  S.interim=t;$("liveEn").textContent=t||"（等待说话…）";
+  if(t)interimTranslate(t);else{$("liveZh").textContent="";interimSeq++}
+}
+function flushInterim(){ // 被打断时，把没定稿的半句也存下来
+  if(S.interim&&S.interim.split(/\s+/).length>=2){commitFinal(S.interim)}
+  setInterim("");
+}
+function commitFinal(text){
+  const now=nowActive();
+  // Android 上 Chrome 偶尔会把越来越长的同一句反复当“最终结果”，这里合并
+  if(IS_ANDROID&&S.segs.length&&lastFinalText.length>3&&text.toLowerCase().startsWith(lastFinalText.toLowerCase())&&Date.now()-lastFinalAt<15000){
+    const g=S.segs[S.segs.length-1];g.en=text;g.t1=now;g.zh="";lastFinalText=text;lastFinalAt=Date.now();renderAll();queueTranslate(g);curT0=null;return;
+  }
+  if(text===lastFinalText&&Date.now()-lastFinalAt<3000){curT0=null;return}
+  const seg={id:S.segs.length,t0:curT0==null?now:curT0,t1:now,en:text,zh:"",forceNew:!!S.forceNew};S.forceNew=false;
+  S.segs.push(seg);lastFinalText=text;lastFinalAt=Date.now();curT0=null;
+  renderAll();queueTranslate(seg);
+}
+
+/* ---------- 渲染 ---------- */
+function groups(){
+  const idx=Core.assignParas(S.segs),gs=[];
+  S.segs.forEach((g,i)=>{(gs[idx[i]]=gs[idx[i]]||[]).push(g)});return gs;
+}
+function renderAll(){
+  const gs=groups(),box=$("paras");let html="";
+  gs.forEach((g,pi)=>{
+    html+=`<div class="para" data-p="${pi}"><h3>第 ${pi+1} 段 · ${Core.fmt(g[0].t0)}</h3>`;
+    g.forEach(s=>html+=segHtml(s));
+    html+=`<div class="gist" id="gist${pi}">${S.gists[pi]?gistHtml(S.gists[pi]):'<span class="x">本段大意：点「结束并总结」后生成</span>'}</div></div>`;
+  });
+  box.innerHTML=html;
+  $("exportBar").style.display=S.segs.length?"":"none";
+  autoScroll();
+}
+function segHtml(s){
+  const zh=s.zh||(s.noTr?"（没有翻译功能，只显示英文）":s.failed?"（这句翻译失败）":"…翻译中");
+  return `<div class="row" id="seg${s.id}"><div class="t">${Core.fmt(s.t0)}</div><div class="en">${Core.esc(s.en)}</div><div class="zh">${Core.esc(zh)}</div></div>`;
+}
+function renderSeg(s){const e=$("seg"+s.id);if(e){e.outerHTML=segHtml(s)}}
+function gistHtml(g){return `<b>本段大意：</b>${Core.esc(g.zh||"")}${g.note?` <span class="x">${Core.esc(g.note)}</span>`:""}`}
+function autoScroll(){const nearBottom=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-260;if(S.running&&nearBottom)window.scrollTo(0,document.body.scrollHeight)}
+
+/* ---------- 按钮 ---------- */
+function updButtons(){
+  $("btnStart").disabled=S.running&&!S.paused;
+  $("btnStart").textContent=S.paused?"▶ 继续听":"▶ 开始听";
+  $("btnPause").disabled=!(S.running&&!S.paused);
+  $("btnEnd").disabled=!(S.running||S.segs.length)||S.busy;
+  $("btnPara").disabled=!S.running;
+}
+function startTimer(){if(!S.tickStart)S.tickStart=Date.now();clearInterval(tickTimer);tickTimer=setInterval(()=>$("timer").textContent="● "+Core.fmt(nowActive()),500)}
+function stopTimerOnly(){if(S.tickStart){S.activeMs+=Date.now()-S.tickStart;S.tickStart=0}clearInterval(tickTimer);$("timer").textContent=S.activeMs?"已录 "+Core.fmt(S.activeMs):""}
+async function acquireWake(){try{if("wakeLock" in navigator)wakeLock=await navigator.wakeLock.request("screen")}catch(e){}}
+function releaseWake(){try{wakeLock&&wakeLock.release()}catch(e){}wakeLock=null}
+
+$("btnStart").onclick=async()=>{
+  if(!SR){setStatus("这个浏览器不能听写，请用电脑上的 Chrome。","bad");return}
+  if(S.running&&!S.paused)return;
+  $("summaryBox").style.display="none";
+  if(S.engine.tr==="chrome"&&!translator){setStatus("正在准备中文翻译…（第一次要下载翻译包，请稍等）");
+    const ok=await initTranslator();envCheck();
+    if(!ok){setStatus("本机翻译没准备好，这次只显示英文（可勾选「联网备用翻译」）。","warn");S.engine.tr="none";$("mmWrap").style.display=""}}
+  if(S.engine.sum==="chrome"&&!sumTldr)prepSummarizers(false);
+  $("envBox").open=false;
+  S.running=true;S.paused=false;startTimer();acquireWake();updButtons();
+  if(IS_IOS)setStatus("iPhone 上：语音识别可能断断续续，这个版本没在 iPhone 上测试过。","warn");
+  startRec();
+};
+$("btnPause").onclick=()=>{S.paused=true;try{rec.stop()}catch(e){}stopTimerOnly();releaseWake();updButtons();setStatus("已暂停。点「继续听」接着记。")};
+$("btnPara").onclick=()=>{S.forceNew=true;setStatus("下一句会另起一段。")};
+$("btnEnd").onclick=async()=>{
+  const was=S.running;S.running=false;S.paused=false;try{rec&&rec.stop()}catch(e){}
+  await new Promise(r=>setTimeout(r,600));flushInterim();stopTimerOnly();releaseWake();
+  S.busy=true;updButtons();$("exportBar").style.display="";
+  try{await summarizeAll()}finally{S.busy=false;updButtons()}
+};
+$("fPlus").onclick=()=>fontSize(2);$("fMinus").onclick=()=>fontSize(-2);
+function fontSize(d){const cur=parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--fs"))||22;const n=Math.max(14,Math.min(40,cur+d));document.documentElement.style.setProperty("--fs",n+"px");try{localStorage.setItem("hn_fs",n)}catch(e){}}
+$("showEn").onchange=()=>document.body.classList.toggle("hide-en",!$("showEn").checked);
+
+/* ---------- 总结 ---------- */
+async function prepSummarizers(){
+  try{
+    const o1={type:"tldr",length:"short",format:"plain-text",expectedInputLanguages:["en"],outputLanguage:"en",sharedContext:"Transcript of a spoken lecture or meeting."};
+    const o2={type:"key-points",length:"medium",format:"plain-text",expectedInputLanguages:["en"],outputLanguage:"en",sharedContext:"Transcript of a spoken lecture or meeting."};
+    if(!sumTldr&&(await Summarizer.availability(o1))==="available")sumTldr=await Summarizer.create(o1);
+    if(!sumKey&&(await Summarizer.availability(o2))==="available")sumKey=await Summarizer.create(o2);
+  }catch(e){console.warn("prep summarizer",e)}
+}
+async function summarizeAll(){
+  setStatus("正在整理总结…（先等翻译完成）");
+  await trChain;
+  const gs=groups();if(!gs.length){setStatus("还没有内容可总结。","warn");return}
+  S.gists={};S.overall=[];S.overallNote="";
+  const useAI=S.engine.sum==="chrome";
+  if(useAI&&(!sumTldr||!sumKey))await prepSummarizers();
+  let mode=(useAI&&sumTldr&&sumKey)?"ai":"extractive";
+  try{
+    if(mode==="ai"){
+      const paraEn=[];
+      for(let pi=0;pi<gs.length;pi++){
+        const en=gs[pi].map(s=>s.en).join(" ");paraEn.push(en);
+        setStatus(`AI 正在总结第 ${pi+1}/${gs.length} 段…`);
+        let gEn;
+        if(en.split(/\s+/).length<14)gEn=null;else gEn=(await sumTldr.summarize(en)).trim();
+        const zhFull=gs[pi].map(s=>s.zh).filter(Boolean).join("");
+        let zh=gEn?(translator?await translator.translate(gEn):gEn):zhFull.slice(0,80);
+        S.gists[pi]={zh,note:gEn?(translator?"":"（英文）"):"（本段很短，直接取原话）"};
+        renderAll();
+      }
+      setStatus("AI 正在总结全场重点…");
+      let all=paraEn.join("\n");
+      if(all.length/3.5>(sumKey.inputQuota||4000)) all=Object.keys(S.gists).map(k=>gs[k].map(s=>s.en).join(" ").slice(0,600)).join("\n").slice(0,Math.floor((sumKey.inputQuota||4000)*3));
+      const kp=Core.stripBullets(await sumKey.summarize(all));
+      S.overall=[];for(const x of kp)S.overall.push(translator?await translator.translate(x):x);
+      S.overallNote="（由 Chrome 自带 AI 先出英文要点，再翻译成中文）";
+    }
+  }catch(e){console.warn("AI summary failed",e);mode="extractive";S.gists={};setStatus("AI 总结出错（"+e.message+"），改用摘取重点句。","warn")}
+  if(mode==="extractive"){
+    const noZh=!gs.flat().some(s=>s.zh);
+    gs.forEach((g,pi)=>{
+      const units=g.map(s=>({en:s.en,zh:s.zh}));
+      const pick=Core.extractive(units,1);
+      const u=pick.length?units[pick[0]]:units[0];
+      S.gists[pi]={zh:(u.zh||u.en),note:noZh?"（摘取的英文原句）":"（摘取本段最重要的一句，不是 AI 改写）"};
+    });
+    const all=S.segs.map(s=>({en:s.en,zh:s.zh}));
+    const pick=Core.extractive(all,Math.min(6,Math.max(3,Math.round(all.length/6))));
+    S.overall=pick.map(i=>all[i].zh||all[i].en);
+    S.overallNote="（摘取式总结：挑出全场最重要的几句原话，没有 AI 改写。）";
+  }
+  renderAll();renderSummary();save();
+  setStatus("总结完成。可以保存记录了。");
+}
+function renderSummary(){
+  const b=$("summaryBox");
+  if(!S.overall.length){b.style.display="none";return}
+  b.innerHTML=`<h2>📌 全场重点</h2><ul>${S.overall.map(x=>`<li>${Core.esc(x)}</li>`).join("")}</ul><div class="hint">${Core.esc(S.overallNote||"")}</div>`;
+  b.style.display="block";b.scrollIntoView({block:"start"});
+}
+
+/* ---------- 可选：本机 Ollama ---------- */
+async function probeOllama(){ // 只有真连得上才显示按钮（从文件打开时 Ollama 默认会拒绝，此时按钮保持隐藏）
+  try{const c=new AbortController();setTimeout(()=>c.abort(),1500);const r=await fetch("http://127.0.0.1:11434/api/tags",{signal:c.signal});if(r.ok)$("btnOllama").style.display=""}catch(e){}
+}
+$("btnOllama").onclick=async()=>{
+  if(S.ollamaBusy)return;
+  const base="http://127.0.0.1:11434";
+  let model="qwen2.5:7b";
+  try{
+    const r=await fetch(base+"/api/tags");const j=await r.json();
+    const names=(j.models||[]).map(m=>m.name);
+    if(!names.length){setStatus("Ollama 在运行，但里面没有模型。","bad");return}
+    model=names.find(n=>/^qwen2\.5:7b/.test(n))||names.find(n=>/qwen/.test(n))||names[0];
+  }catch(e){setStatus("连不上本机 Ollama（需要在这台电脑上先启动 Ollama，并且用「从文件打开」的方式）。","bad");return}
+  const gs=groups();if(!gs.length)return;
+  const per=Math.floor(5000/gs.length);
+  const text=gs.map((g,i)=>`【第${i+1}段】`+g.map(s=>s.zh||s.en).join("").slice(0,per)).join("\n");
+  const prompt=`下面是一场英文讲座或会议的中文翻译稿，共${gs.length}段（翻译可能有错，请合理理解）。请只输出 JSON，格式：{"重点":["…","…"],"段落大意":["第1段一句话大意","第2段…"]}。要求：重点3到5条，每条不超过40字；段落大意恰好${gs.length}条，每条一句话，不超过40字；不要编造原文没有的内容。\n\n${text}`;
+  S.ollamaBusy=true;const t0=Date.now();
+  const tick=setInterval(()=>setStatus("本机 Ollama 正在总结…已等待 "+Core.fmt(Date.now()-t0)+"（这台电脑比较慢，可能要几分钟，请别关页面）"),1000);
+  try{
+    const r=await fetch(base+"/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model,stream:false,format:"json",options:{num_ctx:6144,temperature:0.2},messages:[{role:"user",content:prompt}]})});
+    const j=await r.json();const o=JSON.parse(j.message.content);
+    const key=o["重点"]||o.overall||[],pg=o["段落大意"]||o.paras||[];
+    if(Array.isArray(key)&&key.length){S.overall=key.map(String);S.overallNote="（由本机 Ollama "+model+" 生成）"}
+    if(Array.isArray(pg))pg.forEach((x,i)=>{if(gs[i])S.gists[i]={zh:String(x),note:"（Ollama）"}});
+    renderAll();renderSummary();save();setStatus("Ollama 总结完成。");
+  }catch(e){setStatus("Ollama 总结失败："+e.message,"bad")}
+  finally{clearInterval(tick);S.ollamaBusy=false}
+};
+
+/* ---------- 导出 ---------- */
+function docModel(){
+  const gs=groups();
+  return {title:"英文录音 · 中英对照与总结",subtitle:"记录时间："+new Date().toLocaleString("zh-CN")+"　总时长："+Core.fmt(S.activeMs),overall:S.overall,overallNote:S.overallNote,
+    paras:gs.map((g,i)=>({start:Core.fmt(g[0].t0),rows:g.map(s=>({t:Core.fmt(s.t0),en:s.en,zh:s.zh})),gist:(S.gists[i]||{}).zh||""}))};
+}
+function download(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500)}
+function stamp(){const d=new Date(),p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`}
+$("exDocx").onclick=()=>download(Core.buildDocx(docModel()),"英文录音中文整理_"+stamp()+".docx");
+function toTxt(m){
+  let t=m.title+"\n"+m.subtitle+"\n\n";
+  if(m.overall.length){t+="【全场重点】\n"+m.overall.map(x=>"• "+x).join("\n")+"\n"+(m.overallNote||"")+"\n\n"}
+  m.paras.forEach((p,i)=>{t+=`—— 第 ${i+1} 段（${p.start}）——\n`;p.rows.forEach(r=>t+=`[${r.t}] ${r.en}\n       ${r.zh||"（未翻译）"}\n`);t+=`本段大意：${p.gist||"（无）"}\n\n`});
+  return t;
+}
+$("exTxt").onclick=()=>download(new Blob([toTxt(docModel())],{type:"text/plain;charset=utf-8"}),"英文录音中文整理_"+stamp()+".txt");
+function toHtml(m){
+  let h=`<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><title>${Core.esc(m.title)}</title><style>body{font-family:"Microsoft YaHei",sans-serif;max-width:1000px;margin:20px auto;padding:0 12px;font-size:18px;line-height:1.6}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px 8px;vertical-align:top}th{background:#eef}td.t{width:4em;color:#777;font-size:.8em}td.z{font-weight:600}.g{background:#eef7ee;border-left:6px solid #1c7c3a;padding:6px 10px;margin:6px 0 20px}.o{background:#fffbea;border:2px solid #e8c547;padding:6px 14px}</style><h1>${Core.esc(m.title)}</h1><p>${Core.esc(m.subtitle)}</p>`;
+  if(m.overall.length)h+=`<div class="o"><h2>全场重点</h2><ul>${m.overall.map(x=>`<li>${Core.esc(x)}</li>`).join("")}</ul><small>${Core.esc(m.overallNote||"")}</small></div>`;
+  m.paras.forEach((p,i)=>{h+=`<h3>第 ${i+1} 段（${p.start}）</h3><table><tr><th>时间</th><th>English</th><th>中文</th></tr>${p.rows.map(r=>`<tr><td class="t">${r.t}</td><td>${Core.esc(r.en)}</td><td class="z">${Core.esc(r.zh||"（未翻译）")}</td></tr>`).join("")}</table><div class="g"><b>本段大意：</b>${Core.esc(p.gist||"（无）")}</div>`});
+  return h+"</html>";
+}
+$("exHtml").onclick=()=>download(new Blob([toHtml(docModel())],{type:"text/html;charset=utf-8"}),"英文录音中文整理_"+stamp()+".html");
+
+/* ---------- 自动保存/恢复 ---------- */
+function save(){try{localStorage.setItem("hn_session",JSON.stringify({segs:S.segs,activeMs:nowActive(),overall:S.overall,overallNote:S.overallNote,gists:S.gists}))}catch(e){}}
+function checkRestore(){try{const j=JSON.parse(localStorage.getItem("hn_session")||"null");if(j&&j.segs&&j.segs.length&&!S.segs.length)$("restoreBar").style.display=""}catch(e){}}
+$("btnRestore").onclick=()=>{const j=JSON.parse(localStorage.getItem("hn_session"));S.segs=j.segs;S.activeMs=j.activeMs||0;S.overall=j.overall||[];S.overallNote=j.overallNote||"";S.gists=j.gists||{};$("restoreBar").style.display="none";renderAll();renderSummary();stopTimerOnly();updButtons()};
+$("btnNew").onclick=()=>{if(!confirm("清空当前页面上的记录？（没保存的内容会丢失）"))return;S.segs=[];S.gists={};S.overall=[];S.activeMs=0;S.running=false;try{localStorage.removeItem("hn_session")}catch(e){};renderAll();$("summaryBox").style.display="none";$("timer").textContent="";setInterim("");updButtons();setStatus("已清空。点「开始听」开始新的一场。")};
+
+/* ---------- 初始化 ---------- */
+(function init(){
+  try{const f=localStorage.getItem("hn_fs");if(f)document.documentElement.style.setProperty("--fs",f+"px")}catch(e){}
+  $("lang").onchange=()=>{if(S.running&&!S.paused){try{rec.stop()}catch(e){}}};
+  envCheck().then(checkRestore);updButtons();probeOllama();
+  window.__HN={S,Core,groups,summarizeAll,commitFinal,renderAll,docModel,toTxt,toHtml};
+})();
+</script>
+</body>
+</html>
