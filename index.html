@@ -65,7 +65,9 @@ details.env summary{cursor:pointer;font-size:.85em;font-weight:600}
   <label><input type="checkbox" id="showEn" checked> 显示英文</label>
   <button class="small" id="fMinus">A−</button><button class="small" id="fPlus">A＋</button>
   <label id="mmWrap" style="display:none"><input type="checkbox" id="useMM"> 允许联网备用翻译（MyMemory）</label>
+  <button class="small" id="btnSysAsr" style="display:none">改用系统听写（会叮一声）</button>
 </div>
+<p class="hint" id="engineHint"></p>
 
 <div class="status" id="status">准备就绪。点「开始听」，并在浏览器弹出的麦克风提示里选「允许」。</div>
 
@@ -87,7 +89,7 @@ details.env summary{cursor:pointer;font-size:.85em;font-weight:600}
   <button id="btnNew" class="small">清空，开始新的一场</button>
 </div>
 <div class="bar" id="restoreBar" style="display:none"><button id="btnRestore">恢复上次没保存的记录</button></div>
-<p class="hint">说明：语音识别由 Chrome 联网完成（声音会发给谷歌的识别服务）。中文翻译优先用 Chrome 自带的本机翻译，翻译和总结的文字不会上传。机器翻译可能有错，重要数字和专有名词请对照英文。</p>
+<p class="hint">说明：电脑上，听写由 Chrome 联网完成（声音会发给谷歌的识别服务）。安卓手机上默认改用本机听写模型，避免系统听写反复发出提示音；第一次大约要下载 40MB，请用 Wi-Fi，之后可离线听写。中文翻译优先用 Chrome 自带的本机翻译（目前官方只支持电脑版）；手机上若没有本机翻译，会使用免费的联网备用翻译（MyMemory，每天大约 5000 英文字符）。机器翻译可能有错，重要数字和专有名词请对照英文。</p>
 </div>
 
 <div id="liveRow"><div class="l1" id="liveEn">（这里实时显示正在听到的英文）</div><div class="l2" id="liveZh"></div></div>
@@ -137,7 +139,7 @@ const Core = {
     return out.filter(Boolean);
   },
   stripBullets(txt){return txt.split(/\n+/).map(l=>l.replace(/^\s*([-*•·]|\d+[.)])\s*/,"").trim()).filter(Boolean)},
-  esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))},
+  esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&","<":"<",">":">",'"':"""}[c]))},
   xesc(s){return Core.esc(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,"")},
   /* ---- 最小 zip（STORE，无压缩）+ docx ---- */
   crcTable:null,
@@ -195,17 +197,49 @@ const Core = {
       {name:"_rels/.rels",data:enc.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')},
       {name:"word/document.xml",data:enc.encode(Core.docxXml(doc))}
     ]);
-  }
+  },
+  resample16k(input, fromRate){
+    const inArr=input instanceof Float32Array?input:Float32Array.from(input);
+    if(!fromRate||Math.abs(fromRate-16000)<1)return inArr;
+    const ratio=fromRate/16000, n=Math.max(1,Math.round(inArr.length/ratio));
+    const out=new Float32Array(n);
+    for(let i=0;i<n;i++){
+      const x=i*ratio, i0=Math.floor(x), f=x-i0, i1=Math.min(i0+1,inArr.length-1);
+      out[i]=inArr[i0]*(1-f)+inArr[i1]*f;
+    }
+    return out;
+  },
+  rms(buf){
+    let t=0;const n=buf.length||1;for(let i=0;i<buf.length;i++)t+=buf[i]*buf[i];
+    return Math.sqrt(t/n);
+  },
+  concatF32(chunks){
+    let n=0;for(const c of chunks)n+=c.length;const o=new Float32Array(n);let i=0;
+    for(const c of chunks){o.set(c,i);i+=c.length}return o;
+  },
+  cleanAsr(t){return String(t||"").replace(/\[?\s*(BLANK_AUDIO|Silence|silence)\s*\]?/gi,"").replace(/\s+/g," ").trim();}
 };
 
 /* ===================== 应用状态 ===================== */
 const $=id=>document.getElementById(id);
 const S={running:false,paused:false,segs:[],activeMs:0,tickStart:0,interim:"",overall:[],overallNote:"",gists:{},ollamaBusy:false,
-  engine:{tr:"none",sum:"none"},busy:false};
+  engine:{tr:"none",sum:"none",asr:"unset"},busy:false};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const IS_ANDROID=/Android/i.test(navigator.userAgent), IS_IOS=/iPhone|iPad|iPod/i.test(navigator.userAgent);
 let rec=null,restartCount=0,lastStartTs=0,fastEnds=0,lastFinalText="",lastFinalAt=0,curT0=null,wakeLock=null,intTimer=null,tickTimer=null;
 let translator=null,sumTldr=null,sumKey=null;
+function preferWhisper(){return IS_ANDROID && S.engine.asr!=="speech";}
+function updateEngineHint(){
+  const e=$("engineHint");if(!e)return;
+  let asr="尚未开始";
+  if(S.engine.asr==="whisper") asr="无提示音听写（本机模型，字幕可能晚几秒）";
+  else if(S.engine.asr==="speech") asr=IS_ANDROID?"系统听写（安卓上可能会反复叮一声；静音往往关不掉）":"Chrome 系统听写";
+  else if(preferWhisper()) asr="准备用无提示音听写";
+  let tr="未开翻译（只显示英文）";
+  if(translator) tr="本机 Chrome 翻译";
+  else if($("useMM")&&$("useMM").checked) tr="联网备用翻译（MyMemory）";
+  e.textContent="听写："+asr+"　翻译："+tr;
+}
 
 function nowActive(){return S.activeMs+(S.tickStart?Date.now()-S.tickStart:0)}
 function setStatus(msg,kind){const e=$("status");e.textContent=msg;e.className="status"+(kind?" "+kind:"")}
@@ -218,18 +252,29 @@ async function envCheck(){
   rows.push(["浏览器",chromeV?`<span class="ok">Chrome ${chromeV}</span>（${mobile?"手机":"电脑"}）`:`<span class="maybe">不是 Chrome</span>（电脑请用 Chrome）`]);
   rows.push(["打开方式",location.protocol==="file:"?"从文件打开（Chrome 每次可能都会问麦克风权限，点允许即可）":location.protocol]);
   rows.push(["联网",navigator.onLine?'<span class="ok">已联网</span>':'<span class="no">没网</span>（语音识别需要联网）']);
-  rows.push(["① 听英文（语音识别）",SR?(IS_IOS?'<span class="maybe">iPhone 上可能不稳定，未测试</span>':'<span class="ok">浏览器支持</span>'):'<span class="no">这个浏览器不支持，请换电脑 Chrome</span>']);
+  const asrDefault=preferWhisper()?'<span class="ok">安卓上使用无提示音听写（第一次下载约 40MB 本机模型）</span>':(SR?(IS_IOS?'<span class="maybe">iPhone 上可能不稳定，未测试</span>':'<span class="ok">浏览器支持</span>'):'<span class="no">这个浏览器不支持，请换电脑 Chrome</span>');
+  rows.push(["① 听英文（语音识别）",asrDefault]);
   // 翻译
   let trTxt='<span class="no">不可用</span>（本浏览器没有自带翻译）';S.engine.tr="none";
   if("Translator" in self){
-    try{const a=await Translator.availability({sourceLanguage:"en",targetLanguage:"zh"});
+    try{
+      let a="unavailable", lang=null;
+      for(const L of ["zh-Hans","zh"]){
+        try{const x=await Translator.availability({sourceLanguage:"en",targetLanguage:L});
+          if(x&&x!=="unavailable"){a=x;lang=L;break}}catch(e){}
+      }
+      S.engine.trLang=lang;
       if(a==="available"){trTxt='<span class="ok">可用，中文翻译包已下载（本机翻译）</span>';S.engine.tr="chrome"}
       else if(a==="downloadable"||a==="downloading"){trTxt='<span class="maybe">可用，第一次点「开始听」时会下载中文翻译包（需联网，几十 MB）</span>';S.engine.tr="chrome"}
       else trTxt='<span class="no">这台电脑不支持本机翻译</span>';
     }catch(e){trTxt='<span class="no">检测出错：'+Core.esc(e.message)+'</span>'}
   }
   rows.push(["② 英→中翻译",trTxt]);
-  if(S.engine.tr!=="chrome"){$("mmWrap").style.display="";}
+  if(S.engine.tr!=="chrome"){
+    $("mmWrap").style.display="";
+    if((IS_ANDROID||IS_IOS)&&!$("useMM").dataset.userSet) $("useMM").checked=true;
+  }
+  updateEngineHint();
   // 总结
   let sumTxt='<span class="maybe">用「摘取重点句」方式总结（不是 AI 改写）</span>';S.engine.sum="extractive";
   if("Summarizer" in self){
@@ -255,11 +300,14 @@ async function downloadSummarizer(){
 /* ---------- 翻译 ---------- */
 async function initTranslator(){
   if(translator||!("Translator" in self))return !!translator;
-  for(let i=0;i<3;i++){
+  const langs=S.engine.trLang?[S.engine.trLang,"zh-Hans","zh"]:["zh-Hans","zh"];
+  const seen=new Set();
+  for(const lang of langs){
+    if(seen.has(lang))continue;seen.add(lang);
     try{
-      translator=await Translator.create({sourceLanguage:"en",targetLanguage:"zh",monitor(m){m.addEventListener("downloadprogress",e=>setStatus("正在下载中文翻译包 "+Math.round(e.loaded*100)+"%（只需要一次）"))}});
-      return true;
-    }catch(e){ if(i<2)await new Promise(r=>setTimeout(r,3500)); else console.warn("Translator.create failed",e)}
+      translator=await Translator.create({sourceLanguage:"en",targetLanguage:lang,monitor(m){m.addEventListener("downloadprogress",e=>setStatus("正在下载中文翻译包 "+Math.round(e.loaded*100)+"%（只需要一次）"))}});
+      S.engine.trLang=lang;return true;
+    }catch(e){console.warn("Translator.create failed",lang,e)}
   }
   return false;
 }
@@ -300,7 +348,109 @@ function interimTranslate(text){
   },500);
 }
 
-/* ---------- 语音识别 ---------- */
+/* ---------- 安卓无提示音听写（本机 Whisper，不走系统 SpeechRecognition） ---------- */
+const WHISPER_MODEL="Xenova/whisper-tiny.en";
+const WHISPER_CDN="https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2";
+let whisperAsr=null,whisperReady=false,whisperLoading=null;
+let audioCtx=null,mediaStream=null,scriptNode=null,silentGain=null,mediaSrc=null;
+let pcmChunks=[],speechSamples=0,silenceSamples=0,isSpeaking=false,noiseFloor=0.006,whisperBusy=false;
+if(typeof window.__HN_WHISPER_MOCK==="undefined") window.__HN_WHISPER_MOCK=null;
+
+function stopWhisperCapture(){
+  try{scriptNode&&scriptNode.disconnect()}catch(e){}
+  try{mediaSrc&&mediaSrc.disconnect()}catch(e){}
+  try{silentGain&&silentGain.disconnect()}catch(e){}
+  try{mediaStream&&mediaStream.getTracks().forEach(t=>t.stop())}catch(e){}
+  try{audioCtx&&audioCtx.state!=="closed"&&audioCtx.close()}catch(e){}
+  scriptNode=mediaSrc=silentGain=mediaStream=audioCtx=null;
+  pcmChunks=[];speechSamples=0;silenceSamples=0;isSpeaking=false;
+}
+async function loadWhisper(progress){
+  if(window.__HN_WHISPER_MOCK){whisperReady=true;return}
+  if(whisperReady&&whisperAsr)return;
+  if(whisperLoading)return whisperLoading;
+  whisperLoading=(async()=>{
+    const {pipeline,env}=await import(WHISPER_CDN);
+    env.allowLocalModels=false;
+    try{env.backends.onnx.wasm.numThreads=1;if(env.backends.onnx.wasm)env.backends.onnx.wasm.proxy=false}catch(e){}
+    whisperAsr=await pipeline("automatic-speech-recognition",WHISPER_MODEL,{
+      dtype:"q8", device:"wasm",
+      progress_callback:(d)=>{
+        if(!progress)return;
+        if(d&&typeof d.progress==="number")progress(Math.max(0,Math.min(100,Math.round(d.progress))),d.file||"");
+        else if(d&&d.status)progress(null,d.status+" "+(d.file||""));
+      }
+    });
+    whisperReady=true;
+  })();
+  try{await whisperLoading}finally{whisperLoading=null}
+}
+async function runWhisper(audio){
+  if(window.__HN_WHISPER_MOCK)return window.__HN_WHISPER_MOCK(audio);
+  if(!whisperAsr)throw new Error("模型还没准备好");
+  const out=await whisperAsr(audio,{language:"english",task:"transcribe",return_timestamps:false});
+  return (out&&(out.text||(Array.isArray(out)?out[0]&&out[0].text:"")))||"";
+}
+async function startWhisper(){
+  S.engine.asr="whisper";updateEngineHint();
+  setStatus("正在准备无提示音听写…第一次大约要下载 40MB 模型，请用 Wi-Fi，只需要一次。");
+  await loadWhisper((pct,file)=>{
+    if(!S.running||S.paused)return;
+    setStatus("正在下载无提示音听写模型"+(pct!=null?(" "+pct+"%"):"")+"（约 40MB，只需要一次）"+(file?" "+file:""));
+  });
+  if(!S.running||S.paused)return;
+  if(window.__HN_FAKE_MEDIA){
+    setStatus("● 正在听…（无提示音听写）");updateEngineHint();return;
+  }
+  mediaStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+  try{await audioCtx.resume()}catch(e){}
+  mediaSrc=audioCtx.createMediaStreamSource(mediaStream);
+  scriptNode=audioCtx.createScriptProcessor(4096,1,1);
+  silentGain=audioCtx.createGain();silentGain.gain.value=0;
+  scriptNode.onaudioprocess=ev=>{
+    if(!S.running||S.paused)return;
+    const input=ev.inputBuffer.getChannelData(0);
+    const pcm=Core.resample16k(input,audioCtx.sampleRate);
+    ingestPcm(pcm);
+  };
+  mediaSrc.connect(scriptNode);scriptNode.connect(silentGain);silentGain.connect(audioCtx.destination);
+  setStatus("● 正在听…（无提示音听写，字幕可能比说话晚几秒）");
+  updateEngineHint();
+}
+function ingestPcm(pcm){
+  const e=Core.rms(pcm);
+  if(!isSpeaking) noiseFloor=noiseFloor*0.97+e*0.03;
+  const th=Math.max(0.01,noiseFloor*4.5);
+  if(e>th){
+    if(!isSpeaking){isSpeaking=true;if(curT0==null)curT0=nowActive();setInterim("（正在听…）")}
+    silenceSamples=0;speechSamples+=pcm.length;pcmChunks.push(pcm);
+    if(speechSamples>=16000*8) flushWhisperChunk(false);
+  }else if(isSpeaking){
+    pcmChunks.push(pcm);silenceSamples+=pcm.length;
+    if(silenceSamples>=16000*0.9) flushWhisperChunk(false);
+  }else{
+    pcmChunks.push(pcm);
+    let tot=0;for(const c of pcmChunks)tot+=c.length;
+    while(pcmChunks.length>1&&tot>16000*0.35){tot-=pcmChunks[0].length;pcmChunks.shift()}
+  }
+}
+async function flushWhisperChunk(force){
+  if(whisperBusy)return;
+  const has=pcmChunks.length&&(isSpeaking||force);
+  if(!has)return;
+  const audio=Core.concatF32(pcmChunks);pcmChunks=[];isSpeaking=false;silenceSamples=0;speechSamples=0;
+  if(audio.length<16000*0.35)return;
+  whisperBusy=true;setInterim("（正在转成文字…）");
+  try{
+    const raw=await runWhisper(audio);
+    const text=Core.cleanAsr(raw);
+    if(text) commitFinal(text);
+  }catch(e){console.warn("whisper chunk",e);setStatus("这一句转写失败："+e.message+"，会继续听。","warn")}
+  finally{whisperBusy=false;setInterim("");}
+}
+
+/* ---------- 语音识别（电脑 Chrome；安卓上会反复叮一声，只作备选） ---------- */
 function startRec(){
   if(!SR){setStatus("这个浏览器不能听写，请用电脑上的 Chrome。","bad");return}
   rec=new SR();rec.lang=$("lang").value;rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=1;
@@ -387,7 +537,6 @@ async function acquireWake(){try{if("wakeLock" in navigator)wakeLock=await navig
 function releaseWake(){try{wakeLock&&wakeLock.release()}catch(e){}wakeLock=null}
 
 $("btnStart").onclick=async()=>{
-  if(!SR){setStatus("这个浏览器不能听写，请用电脑上的 Chrome。","bad");return}
   if(S.running&&!S.paused)return;
   $("summaryBox").style.display="none";
   if(S.engine.tr==="chrome"&&!translator){setStatus("正在准备中文翻译…（第一次要下载翻译包，请稍等）");
@@ -395,15 +544,31 @@ $("btnStart").onclick=async()=>{
     if(!ok){setStatus("本机翻译没准备好，这次只显示英文（可勾选「联网备用翻译」）。","warn");S.engine.tr="none";$("mmWrap").style.display=""}}
   if(S.engine.sum==="chrome"&&!sumTldr)prepSummarizers(false);
   $("envBox").open=false;
+  const useWhisper=preferWhisper();
+  if(!useWhisper&&!SR){setStatus("这个浏览器不能听写，请用电脑上的 Chrome。","bad");return}
   S.running=true;S.paused=false;startTimer();acquireWake();updButtons();
-  if(IS_IOS)setStatus("iPhone 上：语音识别可能断断续续，这个版本没在 iPhone 上测试过。","warn");
-  startRec();
+  if(useWhisper){
+    try{await startWhisper()}
+    catch(e){
+      S.running=false;stopTimerOnly();releaseWake();updButtons();
+      $("btnSysAsr").style.display="";
+      setStatus("无提示音听写没准备好："+e.message+"。可以连上 Wi-Fi 再试，或点「改用系统听写」（会叮一声）。","bad");
+      return;
+    }
+  }else{
+    S.engine.asr="speech";updateEngineHint();
+    if(IS_IOS)setStatus("iPhone 上：语音识别可能断断续续，这个版本没在 iPhone 上测试过。","warn");
+    if(IS_ANDROID)setStatus("已使用系统听写。安卓上可能会反复叮一声，静音往往关不掉。","warn");
+    startRec();
+  }
 };
-$("btnPause").onclick=()=>{S.paused=true;try{rec.stop()}catch(e){}stopTimerOnly();releaseWake();updButtons();setStatus("已暂停。点「继续听」接着记。")};
+$("btnPause").onclick=()=>{S.paused=true;try{rec&&rec.stop()}catch(e){}stopWhisperCapture();stopTimerOnly();releaseWake();updButtons();updateEngineHint();setStatus("已暂停。点「继续听」接着记。")};
 $("btnPara").onclick=()=>{S.forceNew=true;setStatus("下一句会另起一段。")};
 $("btnEnd").onclick=async()=>{
   const was=S.running;S.running=false;S.paused=false;try{rec&&rec.stop()}catch(e){}
-  await new Promise(r=>setTimeout(r,600));flushInterim();stopTimerOnly();releaseWake();
+  try{await flushWhisperChunk(true)}catch(e){}
+  stopWhisperCapture();
+  await new Promise(r=>setTimeout(r,was&&S.engine.asr!=="whisper"?600:50));flushInterim();stopTimerOnly();releaseWake();
   S.busy=true;updButtons();$("exportBar").style.display="";
   try{await summarizeAll()}finally{S.busy=false;updButtons()}
 };
@@ -536,9 +701,16 @@ $("btnNew").onclick=()=>{if(!confirm("清空当前页面上的记录？（没保
 /* ---------- 初始化 ---------- */
 (function init(){
   try{const f=localStorage.getItem("hn_fs");if(f)document.documentElement.style.setProperty("--fs",f+"px")}catch(e){}
-  $("lang").onchange=()=>{if(S.running&&!S.paused){try{rec.stop()}catch(e){}}};
-  envCheck().then(checkRestore);updButtons();probeOllama();
-  window.__HN={S,Core,groups,summarizeAll,commitFinal,renderAll,docModel,toTxt,toHtml};
+  $("lang").onchange=()=>{if(S.running&&!S.paused&&S.engine.asr==="speech"){try{rec.stop()}catch(e){}}};
+  $("useMM").onchange=()=>{$("useMM").dataset.userSet="1";updateEngineHint()};
+  $("btnSysAsr").onclick=()=>{
+    if(!confirm("系统听写在安卓上通常会反复发出提示音，把手机调到静音也往往关不掉。确定要改用吗？"))return;
+    S.engine.asr="speech";updateEngineHint();
+    if(S.running&&!S.paused){stopWhisperCapture();startRec()}
+    else setStatus("已改成系统听写。下次点「开始听」就会用它（可能会叮一声）。","warn");
+  };
+  envCheck().then(checkRestore);updButtons();probeOllama();updateEngineHint();
+  window.__HN={S,Core,groups,summarizeAll,commitFinal,renderAll,docModel,toTxt,toHtml,preferWhisper,startWhisper,stopWhisperCapture,ingestPcm,flushWhisperChunk,loadWhisper,updateEngineHint};
 })();
 </script>
 </body>
