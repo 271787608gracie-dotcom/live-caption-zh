@@ -65,10 +65,11 @@ details.env summary{cursor:pointer;font-size:.85em;font-weight:600}
   <label><input type="checkbox" id="showEn" checked> 显示英文</label>
   <button class="small" id="fMinus">A−</button><button class="small" id="fPlus">A＋</button>
   <label id="mmWrap" style="display:none"><input type="checkbox" id="useMM"> 允许联网备用翻译（MyMemory）</label>
-  <button class="small" id="btnSysAsr" style="display:none">改用系统听写（会叮一声）</button>
+  <button class="small" id="btnSysAsr" style="display:none">换成系统听写（会响但稳定）</button>
 </div>
 <p class="hint" id="engineHint"></p>
 
+<div class="hint" id="micLevel" style="display:none"></div>
 <div class="status" id="status">准备就绪。点「开始听」，并在浏览器弹出的麦克风提示里选「允许」。</div>
 
 <details class="env" id="envBox" open>
@@ -217,7 +218,13 @@ const Core = {
     let n=0;for(const c of chunks)n+=c.length;const o=new Float32Array(n);let i=0;
     for(const c of chunks){o.set(c,i);i+=c.length}return o;
   },
-  cleanAsr(t){return String(t||"").replace(/\[?\s*(BLANK_AUDIO|Silence|silence)\s*\]?/gi,"").replace(/\s+/g," ").trim();}
+  cleanAsr(t){
+    let x=String(t||"").replace(/\[?\s*(BLANK_AUDIO|Silence|silence)\s*\]?/gi,"").replace(/\s+/g," ").trim();
+    // 小模型听到噪音时会“复读”（oh, oh, oh…），把连续重复的词压成最多 2 个
+    x=x.replace(/\b([A-Za-z']+)([,.!?]?\s+\1\b){3,}/gi,(m,w)=>w+", "+w).replace(/,\s*,/g,",");
+    if(/^(you|thank you\.?|thanks for watching[.!]?|bye\.?|\.+)$/i.test(x.replace(/[,!]$/,"")))return "";
+    return x;
+  }
 };
 
 /* ===================== 应用状态 ===================== */
@@ -229,6 +236,7 @@ const IS_ANDROID=/Android/i.test(navigator.userAgent), IS_IOS=/iPhone|iPad|iPod/
 let rec=null,restartCount=0,lastStartTs=0,fastEnds=0,lastFinalText="",lastFinalAt=0,curT0=null,wakeLock=null,intTimer=null,tickTimer=null;
 let translator=null,sumTldr=null,sumKey=null;
 function preferWhisper(){return IS_ANDROID && S.engine.asr!=="speech";}
+try{if(localStorage.getItem("hn_asr")==="speech"&&IS_ANDROID)S.engine.asr="speech"}catch(e){}
 function updateEngineHint(){
   const e=$("engineHint");if(!e)return;
   let asr="尚未开始";
@@ -354,6 +362,7 @@ const WHISPER_CDN="https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2"
 let whisperAsr=null,whisperReady=false,whisperLoading=null;
 let audioCtx=null,mediaStream=null,scriptNode=null,silentGain=null,mediaSrc=null;
 let pcmChunks=[],speechSamples=0,silenceSamples=0,isSpeaking=false,noiseFloor=0.006,whisperBusy=false;
+let wdTimer=null,wdStart=0,wdTexts=0,wdErrs=0,wdSpeech=0,wdBusySince=0,lvlTs=0,lastLvl=0;
 if(typeof window.__HN_WHISPER_MOCK==="undefined") window.__HN_WHISPER_MOCK=null;
 
 function stopWhisperCapture(){
@@ -363,8 +372,10 @@ function stopWhisperCapture(){
   try{mediaStream&&mediaStream.getTracks().forEach(t=>t.stop())}catch(e){}
   try{audioCtx&&audioCtx.state!=="closed"&&audioCtx.close()}catch(e){}
   scriptNode=mediaSrc=silentGain=mediaStream=audioCtx=null;
+  stopWatchdog();
   pcmChunks=[];speechSamples=0;silenceSamples=0;isSpeaking=false;
 }
+const WHISPER_LOAD_MS=120000, WD_MS=20000;
 async function loadWhisper(progress){
   if(window.__HN_WHISPER_MOCK){whisperReady=true;return}
   if(whisperReady&&whisperAsr)return;
@@ -383,12 +394,15 @@ async function loadWhisper(progress){
     });
     whisperReady=true;
   })();
-  try{await whisperLoading}finally{whisperLoading=null}
+  let tm; const lim=new Promise((_,rej)=>{tm=setTimeout(()=>rej(new Error("模型下载太久（超过 2 分钟）")),WHISPER_LOAD_MS)});
+  const p=whisperLoading;
+  p.catch(()=>{if(whisperLoading===p)whisperLoading=null});
+  try{await Promise.race([p,lim])}finally{clearTimeout(tm)}
 }
 async function runWhisper(audio){
   if(window.__HN_WHISPER_MOCK)return window.__HN_WHISPER_MOCK(audio);
   if(!whisperAsr)throw new Error("模型还没准备好");
-  const out=await whisperAsr(audio,{language:"english",task:"transcribe",return_timestamps:false});
+  const out=await whisperAsr(audio,{return_timestamps:false,max_new_tokens:150,repetition_penalty:1.2});
   return (out&&(out.text||(Array.isArray(out)?out[0]&&out[0].text:"")))||"";
 }
 async function startWhisper(){
@@ -400,7 +414,7 @@ async function startWhisper(){
   });
   if(!S.running||S.paused)return;
   if(window.__HN_FAKE_MEDIA){
-    setStatus("● 正在听…（无提示音听写）");updateEngineHint();return;
+    setStatus("● 正在听…（无提示音听写）");updateEngineHint();updSysBtn();startWatchdog();return;
   }
   mediaStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
   audioCtx=new (window.AudioContext||window.webkitAudioContext)();
@@ -415,14 +429,54 @@ async function startWhisper(){
     ingestPcm(pcm);
   };
   mediaSrc.connect(scriptNode);scriptNode.connect(silentGain);silentGain.connect(audioCtx.destination);
-  setStatus("● 正在听…（无提示音听写，字幕可能比说话晚几秒）");
-  updateEngineHint();
+  setStatus("● 正在听…（无提示音听写，字幕可能比说话晚几秒；20 秒没出字会自动换成系统听写）");
+  updateEngineHint();updSysBtn();startWatchdog();
+}
+function stopWatchdog(){if(wdTimer){clearInterval(wdTimer);wdTimer=null}$("micLevel").style.display="none"}
+function startWatchdog(){
+  stopWatchdog();
+  wdStart=Date.now();wdTexts=0;wdErrs=0;wdSpeech=0;wdBusySince=0;
+  $("micLevel").style.display="";
+  wdTimer=setInterval(()=>{
+    if(!S.running||S.paused||S.engine.asr!=="whisper"){stopWatchdog();return}
+    const el=Date.now()-wdStart;
+    if(wdTexts>0)return;
+    if(wdErrs>0){fallbackToSystem("无提示音听写出错了");return}
+    if(wdBusySince&&Date.now()-wdBusySince>25000){fallbackToSystem("无提示音听写转一句话要太久（手机太慢）");return}
+    if(el>=WD_MS&&wdSpeech>0&&!wdBusySince){fallbackToSystem("听到了声音，但 20 秒内没出字");return}
+    if(el>=WD_MS&&wdSpeech===0){
+      if(el>=WD_MS+10000){fallbackToSystem("30 秒都没检测到说话声（麦克风太小声？）");return}
+      setStatus("还没听到说话声。请把声音放到手机麦克风附近；再等 10 秒没反应会自动换成系统听写。","warn");
+    }
+  },1000);
+}
+function fallbackToSystem(reason){
+  stopWatchdog();
+  if(!SR){setStatus(reason+"，而且这个浏览器没有系统听写。请换电脑 Chrome 或稍后重试。","bad");return}
+  stopWhisperCapture();
+  S.engine.asr="speech";try{localStorage.setItem("hn_asr","speech")}catch(e){}
+  updateEngineHint();updSysBtn();
+  S.running=true;S.paused=false;
+  startRec();
+  setStatus("已自动换成系统听写（原因："+reason+"）。它在安卓上可能会叮一声，但比较稳定。想再试无提示音版，可点下面按钮。","warn");
+}
+function updSysBtn(){
+  const b=$("btnSysAsr");
+  if(!IS_ANDROID||!SR){b.style.display="none";return}
+  b.style.display="";
+  b.textContent=S.engine.asr==="speech"?"换回无提示音听写（实验，不会响）":"换成系统听写（会响但稳定）";
 }
 function ingestPcm(pcm){
   const e=Core.rms(pcm);
   if(!isSpeaking) noiseFloor=noiseFloor*0.97+e*0.03;
   const th=Math.max(0.01,noiseFloor*4.5);
+  lastLvl=Math.max(lastLvl*0.8,e);
+  const now=Date.now();
+  if(now-lvlTs>300){lvlTs=now;
+    const bars=Math.min(10,Math.round(lastLvl/th*5));
+    $("micLevel").textContent="麦克风声音："+"▮".repeat(bars)+"▯".repeat(10-bars)+(e>th?" 听到说话了":" 暂时没听到说话");}
   if(e>th){
+    wdSpeech++;
     if(!isSpeaking){isSpeaking=true;if(curT0==null)curT0=nowActive();setInterim("（正在听…）")}
     silenceSamples=0;speechSamples+=pcm.length;pcmChunks.push(pcm);
     if(speechSamples>=16000*8) flushWhisperChunk(false);
@@ -441,13 +495,13 @@ async function flushWhisperChunk(force){
   if(!has)return;
   const audio=Core.concatF32(pcmChunks);pcmChunks=[];isSpeaking=false;silenceSamples=0;speechSamples=0;
   if(audio.length<16000*0.35)return;
-  whisperBusy=true;setInterim("（正在转成文字…）");
+  whisperBusy=true;wdBusySince=Date.now();setInterim("（听到声音，正在转成文字…）");
   try{
     const raw=await runWhisper(audio);
     const text=Core.cleanAsr(raw);
-    if(text) commitFinal(text);
-  }catch(e){console.warn("whisper chunk",e);setStatus("这一句转写失败："+e.message+"，会继续听。","warn")}
-  finally{whisperBusy=false;setInterim("");}
+    if(text){wdTexts++;commitFinal(text)}
+  }catch(e){console.warn("whisper chunk",e);wdErrs++;setStatus("这一句转写失败："+e.message,"warn")}
+  finally{whisperBusy=false;wdBusySince=0;if(S.interim==="（听到声音，正在转成文字…）")setInterim("");}
 }
 
 /* ---------- 语音识别（电脑 Chrome；安卓上会反复叮一声，只作备选） ---------- */
@@ -541,7 +595,7 @@ $("btnStart").onclick=async()=>{
   $("summaryBox").style.display="none";
   if(S.engine.tr==="chrome"&&!translator){setStatus("正在准备中文翻译…（第一次要下载翻译包，请稍等）");
     const ok=await initTranslator();envCheck();
-    if(!ok){setStatus("本机翻译没准备好，这次只显示英文（可勾选「联网备用翻译」）。","warn");S.engine.tr="none";$("mmWrap").style.display=""}}
+    if(!ok){setStatus("本机翻译没准备好，这次只显示英文（可勾选「联网备用翻译」）。","warn");S.engine.tr="none";$("mmWrap").style.display="";if((IS_ANDROID||IS_IOS)&&!$("useMM").dataset.userSet){$("useMM").checked=true;updateEngineHint()}}}
   if(S.engine.sum==="chrome"&&!sumTldr)prepSummarizers(false);
   $("envBox").open=false;
   const useWhisper=preferWhisper();
@@ -550,9 +604,9 @@ $("btnStart").onclick=async()=>{
   if(useWhisper){
     try{await startWhisper()}
     catch(e){
+      if(SR){fallbackToSystem("无提示音听写没准备好（"+(e&&e.message||e)+"）");return}
       S.running=false;stopTimerOnly();releaseWake();updButtons();
-      $("btnSysAsr").style.display="";
-      setStatus("无提示音听写没准备好："+e.message+"。可以连上 Wi-Fi 再试，或点「改用系统听写」（会叮一声）。","bad");
+      setStatus("无提示音听写没准备好："+(e&&e.message||e)+"。请连上 Wi-Fi 再试。","bad");
       return;
     }
   }else{
@@ -704,12 +758,18 @@ $("btnNew").onclick=()=>{if(!confirm("清空当前页面上的记录？（没保
   $("lang").onchange=()=>{if(S.running&&!S.paused&&S.engine.asr==="speech"){try{rec.stop()}catch(e){}}};
   $("useMM").onchange=()=>{$("useMM").dataset.userSet="1";updateEngineHint()};
   $("btnSysAsr").onclick=()=>{
-    if(!confirm("系统听写在安卓上通常会反复发出提示音，把手机调到静音也往往关不掉。确定要改用吗？"))return;
-    S.engine.asr="speech";updateEngineHint();
-    if(S.running&&!S.paused){stopWhisperCapture();startRec()}
-    else setStatus("已改成系统听写。下次点「开始听」就会用它（可能会叮一声）。","warn");
+    const toSys=S.engine.asr!=="speech";
+    if(toSys){
+      if(S.running&&!S.paused){stopWatchdog();stopWhisperCapture();S.engine.asr="speech";try{localStorage.setItem("hn_asr","speech")}catch(e){}updateEngineHint();updSysBtn();S.running=true;S.paused=false;startRec();setStatus("已换成系统听写（安卓上可能会叮一声，但比较稳定）。","warn")}
+      else{S.engine.asr="speech";try{localStorage.setItem("hn_asr","speech")}catch(e){}updateEngineHint();updSysBtn();setStatus("已改成系统听写，点「开始听」就用它（可能会叮一声）。","warn")}
+    }else{
+      try{localStorage.removeItem("hn_asr")}catch(e){}
+      S.engine.asr="whisper";
+      if(S.running&&!S.paused){try{rec&&(rec.onend=null,rec.stop())}catch(e){}rec=null;updateEngineHint();updSysBtn();startWhisper().catch(e=>fallbackToSystem("无提示音听写没准备好（"+(e&&e.message||e)+"）"))}
+      else{updateEngineHint();updSysBtn();setStatus("已改回无提示音听写，点「开始听」。","warn")}
+    }
   };
-  envCheck().then(checkRestore);updButtons();probeOllama();updateEngineHint();
+  envCheck().then(checkRestore);updButtons();updSysBtn();probeOllama();updateEngineHint();
   window.__HN={S,Core,groups,summarizeAll,commitFinal,renderAll,docModel,toTxt,toHtml,preferWhisper,startWhisper,stopWhisperCapture,ingestPcm,flushWhisperChunk,loadWhisper,updateEngineHint};
 })();
 </script>
